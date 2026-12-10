@@ -3,7 +3,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import get_settings
-from database.connection import init_db
+from database.connection import SessionLocal, init_db
+from database.seed import seed_demo_if_empty
 from routes import (
     analytics_router,
     batches_router,
@@ -26,6 +27,10 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    current_settings = get_settings()
+    if current_settings.auto_seed_demo:
+        with SessionLocal() as db:
+            seed_demo_if_empty(db, enabled=current_settings.auto_seed_demo)
     yield
 
 

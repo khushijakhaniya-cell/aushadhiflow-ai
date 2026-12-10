@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str = "sqlite:///./aushadhiflow.db"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    auto_seed_demo: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",

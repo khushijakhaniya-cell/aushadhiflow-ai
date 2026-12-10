@@ -372,6 +372,19 @@ def seed_database(db: Session) -> Dict[str, int]:
     return counts
 
 
+def seed_demo_if_empty(db: Session, enabled: bool = True) -> bool:
+    """Seed simulated demo data once when enabled and HealthcareFacility is empty."""
+    if not enabled:
+        return False
+
+    has_facility = db.scalar(select(HealthcareFacility.facility_id).limit(1))
+    if has_facility is not None:
+        return False
+
+    seed_database(db)
+    return True
+
+
 def main() -> None:
     init_db()
     db = SessionLocal()

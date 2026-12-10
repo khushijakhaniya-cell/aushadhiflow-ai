@@ -27,8 +27,9 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from database.connection import Base  # noqa: E402
-from database.seed import seed_database  # noqa: E402
+from database.seed import seed_database, seed_demo_if_empty  # noqa: E402
 import models  # noqa: F401, E402
+from models.facility import HealthcareFacility  # noqa: E402
 
 
 def http_json(
@@ -141,6 +142,44 @@ class DatabaseSchemaAndSeedTests(unittest.TestCase):
             second_counts = seed_database(db)
             for key, count in second_counts.items():
                 self.assertEqual(count, 0, f"Expected 0 duplicate inserts for {key}")
+
+    def test_seed_demo_if_empty_guard_and_existing_data_preservation(self) -> None:
+        with self.Session() as db:
+            # Disabled flag leaves empty DB unseeded
+            self.assertFalse(seed_demo_if_empty(db, enabled=False))
+            self.assertEqual(db.query(HealthcareFacility).count(), 0)
+
+            # Enabled flag seeds empty DB once
+            self.assertTrue(seed_demo_if_empty(db, enabled=True))
+            initial_count = db.query(HealthcareFacility).count()
+            self.assertGreaterEqual(initial_count, 5)
+
+            # Subsequent restart call skips seeding cleanly
+            self.assertFalse(seed_demo_if_empty(db, enabled=True))
+            self.assertEqual(db.query(HealthcareFacility).count(), initial_count)
+
+        # Fresh DB with a pre-existing facility must preserve it without injecting demo nodes
+        with tempfile.TemporaryDirectory() as other_dir:
+            other_engine = create_engine(
+                f"sqlite:///{Path(other_dir) / 'custom_existing.db'}",
+                connect_args={"check_same_thread": False},
+            )
+            Base.metadata.create_all(bind=other_engine)
+            OtherSession = sessionmaker(autocommit=False, autoflush=False, bind=other_engine)
+            with OtherSession() as custom_db:
+                custom_db.add(
+                    HealthcareFacility(
+                        facility_name="Custom Existing Clinic",
+                        facility_type="Community Clinic",
+                        location="Surat",
+                        contact_info="custom@clinic.org",
+                    )
+                )
+                custom_db.commit()
+                self.assertFalse(seed_demo_if_empty(custom_db, enabled=True))
+                names = [row.facility_name for row in custom_db.query(HealthcareFacility).all()]
+                self.assertEqual(names, ["Custom Existing Clinic"])
+            other_engine.dispose()
 
 
 class FastApiEndToEndTests(unittest.TestCase):
@@ -502,6 +541,99 @@ class FastApiEndToEndTests(unittest.TestCase):
         self.assertEqual(code, 204)
         code, _ = http_json(f"{self.base_url}/api/medicines/{med_id}", method="DELETE")
         self.assertEqual(code, 204)
+
+
+class AutoSeedStartupTests(unittest.TestCase):
+    """Verifies FastAPI lifespan AUTO_SEED_DEMO behavior on fresh and restarted SQLite DBs."""
+
+    def _start_server(self, db_path: Path, auto_seed: str, port: int) -> subprocess.Popen[bytes]:
+        env = os.environ.copy()
+        env["DATABASE_URL"] = f"sqlite:///{db_path}"
+        env["AUTO_SEED_DEMO"] = auto_seed
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            cwd=str(BACKEND_DIR),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        base_url = f"http://127.0.0.1:{port}"
+        for _ in range(30):
+            try:
+                status_code, _ = http_json(f"{base_url}/api/health")
+                if status_code == 200:
+                    return proc
+            except Exception:
+                time.sleep(0.3)
+        proc.kill()
+        _, stderr = proc.communicate(timeout=3)
+        raise RuntimeError(f"AutoSeed test server failed to start: {stderr.decode()}")
+
+    @staticmethod
+    def _stop_server(proc: subprocess.Popen[bytes]) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+        time.sleep(0.25)
+
+    def test_fresh_db_seeds_once_and_restart_has_no_duplicates(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            db_path = Path(tmp_dir) / "startup_auto_seed.db"
+            port = 8017
+            base_url = f"http://127.0.0.1:{port}"
+
+            proc1 = self._start_server(db_path, "true", port)
+            try:
+                code, facs1 = http_json(f"{base_url}/api/facilities")
+                self.assertEqual(code, 200)
+                self.assertGreaterEqual(len(facs1), 5)
+                _, proc_orders1 = http_json(f"{base_url}/api/procurement")
+                _, cons1 = http_json(f"{base_url}/api/consumption")
+            finally:
+                self._stop_server(proc1)
+
+            proc2 = self._start_server(db_path, "true", port)
+            try:
+                code, facs2 = http_json(f"{base_url}/api/facilities")
+                self.assertEqual(code, 200)
+                self.assertEqual(len(facs2), len(facs1))
+                _, proc_orders2 = http_json(f"{base_url}/api/procurement")
+                _, cons2 = http_json(f"{base_url}/api/consumption")
+                self.assertEqual(len(proc_orders2), len(proc_orders1))
+                self.assertEqual(len(cons2), len(cons1))
+            finally:
+                self._stop_server(proc2)
+
+    def test_auto_seed_false_leaves_fresh_db_empty(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            db_path = Path(tmp_dir) / "startup_no_seed.db"
+            port = 8018
+            base_url = f"http://127.0.0.1:{port}"
+
+            proc = self._start_server(db_path, "false", port)
+            try:
+                code, facs = http_json(f"{base_url}/api/facilities")
+                self.assertEqual(code, 200)
+                self.assertEqual(facs, [])
+            finally:
+                self._stop_server(proc)
 
 
 if __name__ == "__main__":
