@@ -40,12 +40,34 @@ import type {
   TransferStatus,
 } from '@/types/supplyChain';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+function normalizeApiBaseUrl(raw?: string): string {
+  if (!raw) return '';
+  const cleaned = raw.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Unsupported protocol: ${parsed.protocol}`);
+    }
+    return parsed.origin;
+  } catch (err) {
+    console.error('[AushadhiFlow API] Invalid VITE_API_BASE_URL:', cleaned, err);
+    return cleaned;
+  }
+}
+
+const RAW_API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string | undefined;
+const API_BASE_URL = normalizeApiBaseUrl(RAW_API_BASE_URL);
 
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  if (API_BASE_URL && !/^https?:\/\/[^/\s]+$/i.test(API_BASE_URL)) {
+    throw new Error(
+      `Invalid VITE_API_BASE_URL configured ("${API_BASE_URL}"). Expected a single origin like https://aushadhiflow-ai-api.onrender.com.`,
+    );
+  }
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
@@ -68,8 +90,8 @@ async function requestJson<T>(
               const loc =
                 'loc' in item && Array.isArray((item as { loc?: unknown }).loc)
                   ? ((item as { loc: unknown[] }).loc)
-                      .filter((part: unknown) => part !== 'body')
-                      .join('.')
+                    .filter((part: unknown) => part !== 'body')
+                    .join('.')
                   : '';
               const msg = String((item as { msg: unknown }).msg);
               return loc ? `${loc}: ${msg}` : msg;

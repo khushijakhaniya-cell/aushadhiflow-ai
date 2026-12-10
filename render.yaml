@@ -23,7 +23,7 @@ services:
       - key: AUTO_SEED_DEMO
         value: "true"
       - key: CORS_ORIGINS
-        sync: false
+        value: https://aushadhiflow-ai-web.onrender.com
 
   # 2. React + Vite Frontend Static Site
   - type: web

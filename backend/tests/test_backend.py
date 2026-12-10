@@ -635,6 +635,62 @@ class AutoSeedStartupTests(unittest.TestCase):
             finally:
                 self._stop_server(proc)
 
+    def test_cors_allows_configured_production_origin_without_trailing_slash(self) -> None:
+        from config import Settings
+
+        parsed = Settings(
+            cors_origins=' "https://aushadhiflow-ai-web.onrender.com/" , http://localhost:5173/ '
+        )
+        self.assertEqual(
+            parsed.cors_origins_list,
+            ["https://aushadhiflow-ai-web.onrender.com", "http://localhost:5173"],
+        )
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            db_path = Path(tmp_dir) / "cors_check.db"
+            port = 8019
+            env = os.environ.copy()
+            env["DATABASE_URL"] = f"sqlite:///{db_path}"
+            env["AUTO_SEED_DEMO"] = "false"
+            env["CORS_ORIGINS"] = "https://aushadhiflow-ai-web.onrender.com/"
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)],
+                cwd=str(BACKEND_DIR),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                ready = False
+                for _ in range(30):
+                    try:
+                        status_code, _ = http_json(f"{base_url}/api/health")
+                        if status_code == 200:
+                            ready = True
+                            break
+                    except Exception:
+                        time.sleep(0.3)
+                self.assertTrue(ready)
+
+                req = urllib.request.Request(
+                    f"{base_url}/api/inventory",
+                    method="OPTIONS",
+                    headers={
+                        "Origin": "https://aushadhiflow-ai-web.onrender.com",
+                        "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Headers": "content-type",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(
+                        resp.headers.get("Access-Control-Allow-Origin"),
+                        "https://aushadhiflow-ai-web.onrender.com",
+                    )
+            finally:
+                self._stop_server(proc)
+
 
 if __name__ == "__main__":
     unittest.main()
